@@ -1,17 +1,19 @@
 <template>
   <section class="activity-group" :class="{ expanded: isOpen }">
-    <button class="activity-summary" type="button" :aria-expanded="isOpen" @click="isOpen = !isOpen">
-      <span class="activity-mark" aria-hidden="true">⟳</span>
-      <span class="activity-copy">
-        <strong>执行过程</strong>
-        <span>{{ summary }}</span>
-      </span>
+    <button class="activity-summary" type="button" :aria-expanded="isOpen" @click="openOverride = !isOpen">
+      <svg class="activity-mark" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M6.5 2.5 8 6l3.5 1.5L8 9l-1.5 3.5L5 9 1.5 7.5 5 6l1.5-3.5ZM12.5 2v4m-2-2h4m-2 6v4m-2-2h4" />
+      </svg>
       <span class="activity-state" :class="stateKind">{{ stateLabel }}</span>
-      <span class="activity-chevron" aria-hidden="true">{{ isOpen ? '▾' : '▸' }}</span>
+      <span v-if="active" class="activity-marker" aria-hidden="true"></span>
+      <span v-if="summary" class="activity-meta" :title="summary">· {{ summary }}</span>
+      <svg class="activity-chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="m4 2 4 4-4 4" />
+      </svg>
     </button>
 
     <div v-if="isOpen" class="activity-details">
-      <section v-for="(block, index) in blocks" :key="entryKey(block, index)" class="activity-entry">
+      <section v-for="(block, index) in activity.blocks" :key="entryKey(block, index)" class="activity-entry">
         <template v-if="block.kind === 'reasoning'">
           <button
             class="entry-heading entry-toggle"
@@ -28,10 +30,6 @@
         </template>
 
         <div v-else-if="block.kind === 'activity-note'" class="reasoning-copy activity-note-text">{{ block.text }}</div>
-
-        <div v-else-if="block.kind === 'activity-usage' && block.usage" class="reasoning-copy activity-note-text activity-usage">
-          {{ usageText(block.usage) }}
-        </div>
 
         <template v-else-if="block.kind === 'tool'">
           <button
@@ -75,6 +73,7 @@
           </div>
         </template>
       </section>
+      <p v-if="reportedUsage" class="activity-usage">{{ reportedUsage }}</p>
     </div>
   </section>
 </template>
@@ -85,41 +84,33 @@ import SafeImage from './SafeImage.vue'
 import { formatTokenUsage, toolStatusKind, totalTokenUsage } from '../timeline.js'
 
 const props = defineProps({
-  blocks: { type: Array, default: () => [] },
-  usage: { type: Array, default: () => [] },
+  activity: { type: Object, required: true },
+  active: { type: Boolean, default: false },
 })
 defineEmits(['preview'])
 
-const isOpen = ref(false)
+const openOverride = ref(null)
+const isOpen = computed(() => openOverride.value ?? props.active)
 const openReasoning = ref(new Set())
 const openTools = ref(new Set())
 const summary = computed(() => {
+  const { modelCalls, toolCalls, retryCount } = props.activity
   const parts = []
-  if (props.usage.length) {
-    const total = props.usage.reduce((sum, usage) => sum + totalTokenUsage(usage), 0)
-    const amount = total > 0 ? formatTokenUsage(total) : `${props.usage.length} 次模型调用`
-    parts.push(`入 ${props.usage.length} 次 · ${amount}`)
-  }
-  const thought = props.blocks.find((block) => block.kind === 'reasoning' && block.text)
-  if (thought) parts.push(`思考：${excerpt(thought.text, 72)}`)
-  const tools = props.blocks.filter((block) => block.kind === 'tool')
-  const names = [...new Set(tools.map((block) => block.name || '工具调用'))]
-    .slice(0, 2)
-  if (tools.length) {
-    parts.push(`${names.join('、')}${tools.length > names.length ? ` 等 ${tools.length} 项` : ''}`)
-  }
-  const retries = props.blocks.filter((block) => block.kind === 'retry').length
-  if (retries) parts.push(`重试 ${retries} 次`)
-  return excerpt(parts.join(' · '), 96) || '查看模型执行详情'
+  if (modelCalls) parts.push(`模型调用 ${modelCalls} 次`)
+  if (toolCalls) parts.push(`工具调用 ${toolCalls} 次`)
+  if (retryCount) parts.push(`重试 ${retryCount} 次`)
+  return parts.join(' · ')
 })
-const stateKind = computed(() => {
-  if (props.blocks.some((block) => block.kind === 'tool' && block.status === 'failed')) return 'failed'
-  if (props.blocks.some((block) => block.kind === 'tool' && block.status === 'running')) return 'processing'
-  if (props.blocks.some((block) => block.kind === 'tool' && block.status === 'cancelled')) return 'cancelled'
-  return 'completed'
+const reportedUsage = computed(() => {
+  const { usage, modelCalls } = props.activity
+  if (!usage.length) return ''
+  const total = usage.reduce((sum, entry) => sum + totalTokenUsage(entry), 0)
+  const partial = usage.length < modelCalls ? `（${usage.length}/${modelCalls} 次调用有记录）` : ''
+  return `已上报 Token：${formatTokenUsage(total).replace(/ tokens$/, '')}${partial}`
 })
+const stateKind = computed(() => props.active ? 'processing' : props.activity.outcome)
 const stateLabel = computed(() => ({
-  failed: '失败', processing: '进行中', cancelled: '已取消', completed: '已完成',
+  failed: '执行失败', processing: '执行中', cancelled: '执行已取消', completed: '执行完成', incomplete: '执行未完成',
 }[stateKind.value]))
 
 function excerpt(value, limit = 72) {
@@ -186,21 +177,24 @@ function imagesOf(result) {
 </script>
 
 <style scoped>
-.activity-group { overflow: hidden; border: 1px solid var(--border); border-radius: 11px; background: color-mix(in srgb, var(--panel) 78%, var(--panel-2)); box-shadow: var(--shadow-sm); }
-.activity-group.expanded { border-color: color-mix(in srgb, var(--border-strong) 72%, var(--border)); }
-.activity-summary { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 11px; border: 0; background: transparent; color: var(--text-2); text-align: left; cursor: pointer; }
-.activity-summary:hover { background: color-mix(in srgb, var(--panel-2) 70%, transparent); }
-.activity-mark { flex: 0 0 25px; height: 25px; display: grid; place-items: center; border-radius: 8px; background: var(--panel); color: var(--muted); font-size: 15px; }
-.activity-copy { display: flex; align-items: baseline; gap: 9px; flex: 1; min-width: 0; }
-.activity-copy strong { color: var(--text-2); font-size: 12px; font-weight: 650; white-space: nowrap; }
-.activity-copy > span { min-width: 0; overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-.activity-state, .tool-state { flex: 0 0 auto; padding: 2px 7px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); font-size: 10px; }
-.activity-state.completed, .tool-state.completed { border-color: color-mix(in srgb, var(--ok) 30%, var(--border)); color: var(--ok); }
-.activity-state.failed, .tool-state.failed { border-color: color-mix(in srgb, var(--err) 35%, var(--border)); color: var(--err); }
-.activity-state.processing, .tool-state.processing { border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); color: var(--accent); }
-.activity-chevron, .entry-chevron { color: var(--muted); font-size: 11px; }
-.activity-details { display: flex; flex-direction: column; gap: 9px; padding: 0 10px 10px; }
-.activity-entry { padding: 8px 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel); }
+.activity-group { min-width: 0; }
+.activity-summary { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 32px; padding: 4px 0 8px; border: 0; border-bottom: 1px solid var(--border); background: transparent; color: var(--muted); text-align: left; cursor: pointer; }
+.activity-summary:hover { color: var(--text); }
+.activity-mark { flex: 0 0 14px; height: 14px; }
+.activity-state { flex: none; color: var(--text-2); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.activity-state.failed { color: var(--err); }
+.activity-marker { flex: 0 0 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+.activity-meta { min-width: 0; overflow: hidden; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.activity-chevron { flex: 0 0 11px; height: 11px; }
+.expanded .activity-chevron { transform: rotate(90deg); }
+.activity-details { display: flex; flex-direction: column; gap: 4px; margin: 7px 0 2px 6px; padding-left: 11px; border-left: 1px solid var(--border); }
+.activity-entry { min-width: 0; }
+.activity-usage { margin: 3px 0 0; color: var(--muted); font-size: 11px; }
+.tool-state { flex: none; padding: 2px 7px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); font-size: 10px; }
+.tool-state.completed { border-color: color-mix(in srgb, var(--ok) 30%, var(--border)); color: var(--ok); }
+.tool-state.failed { border-color: color-mix(in srgb, var(--err) 35%, var(--border)); color: var(--err); }
+.tool-state.processing { border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); color: var(--accent); }
+.entry-chevron { color: var(--muted); font-size: 11px; }
 .entry-heading { display: flex; align-items: center; gap: 8px; min-height: 24px; color: var(--text-2); font-size: 11px; }
 .entry-heading strong { flex: 0 0 auto; font-weight: 600; }
 .entry-toggle { width: 100%; padding: 0; border: 0; background: transparent; text-align: left; cursor: pointer; }
@@ -220,6 +214,5 @@ function imagesOf(result) {
 .tool-images img { display: block; max-width: 240px; max-height: 240px; cursor: zoom-in; }
 @media (max-width: 720px) {
   .tool-grid { grid-template-columns: 1fr; }
-  .activity-copy { flex-direction: column; align-items: flex-start; gap: 1px; }
 }
 </style>

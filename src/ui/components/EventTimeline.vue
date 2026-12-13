@@ -1,7 +1,7 @@
 <template>
   <div class="timeline">
-    <div v-for="(turn, ti) in turns" :key="turn.turnId || ti" class="turn">
-      <template v-for="(item, ii) in groupTurnItems(turn.items)" :key="item.event?.id || `${ti}-${ii}`">
+    <div v-for="(row, ti) in turnRows" :key="row.turnId || ti" class="turn">
+      <template v-for="(item, ii) in row.items" :key="item.event?.id || `${ti}-${ii}`">
         <div v-if="item.kind === 'user'" class="user-row" :class="{ append: item.isAppend }">
           <div class="user-bubble">
             <div class="bubble-header">
@@ -30,17 +30,16 @@
             <template v-for="block in item.blocks" :key="blockKey(block)">
               <ActivityGroup
                 v-if="block.kind === 'activity'"
-                :blocks="block.blocks"
-                :usage="block.usage"
+                :activity="block"
+                :active="row.active"
                 @preview="$emit('preview', $event)"
               />
 
               <div v-else-if="block.kind === 'reply'" class="reply-body">
                 <div v-if="block.closing" class="closing-tag">收尾</div>
                 <div class="markdown" v-html="renderMarkdown(block.text)"></div>
-                <span v-if="block.streaming" class="cursor"></span>
-                <div v-if="block.usage" class="usage">{{ usageText(block.usage) }}</div>
-                <div v-if="block.text && !block.streaming" class="reply-actions">
+                <span v-if="row.active && block.status === 'running'" class="cursor"></span>
+                <div v-if="block !== row.footerReply && isCopyableReply(block)" class="reply-actions">
                   <button
                     class="mini-btn ghost copy-btn"
                     type="button"
@@ -55,19 +54,26 @@
               <div v-else-if="block.kind === 'error'" class="error-message">
                 <div class="error-title">{{ block.cancelled ? '已取消' : '执行失败' }}</div>
                 <div class="simple-text err">{{ block.text }}</div>
-                <button class="mini-btn" @click="$emit('retry-turn', turn.turnId)">重试本轮</button>
+                <button class="mini-btn" @click="$emit('retry-turn', row.turnId)">重试本轮</button>
               </div>
             </template>
           </div>
         </div>
       </template>
 
-      <div v-if="turn.turnId && turn.turnId !== 'unknown'" class="turn-foot">
-        <button class="mini-btn ghost" @click="$emit('delete-turn', turn.turnId)">删除本轮</button>
-        <span v-if="usageOf(turn)" class="usage-chip" :title="usageTitle(turn)">
-          <span class="usage-total">{{ formatTokenUsage(totalTokenUsage(usageOf(turn))) }}</span>
-          <span class="usage-detail">{{ usageText(usageOf(turn)) }}</span>
-          <em v-if="usageOf(turn).estimated" class="usage-est">估算</em>
+      <div v-if="row.hasFooter" class="turn-foot">
+        <button
+          v-if="row.footerReply"
+          class="mini-btn ghost copy-btn"
+          type="button"
+          :aria-label="copyLabel(row.footerReply)"
+          @click="copyReply(row.footerReply)"
+        >{{ copyLabel(row.footerReply) }}</button>
+        <button class="mini-btn ghost" type="button" @click="$emit('delete-turn', row.turnId)">删除本轮</button>
+        <span v-if="row.usage" class="usage-chip" :title="usageTitle(row.usage)">
+          <span class="usage-total">{{ formatTokenUsage(totalTokenUsage(row.usage)) }}</span>
+          <span v-if="usageText(row.usage)" class="usage-detail">{{ usageText(row.usage) }}</span>
+          <em v-if="row.usage.estimated" class="usage-est">估算</em>
         </span>
       </div>
     </div>
@@ -78,7 +84,7 @@
 </template>
 
 <script setup>
-import { ref, onBeforeUnmount } from 'vue'
+import { computed, ref, onBeforeUnmount } from 'vue'
 import ActivityGroup from './ActivityGroup.vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
@@ -86,8 +92,26 @@ import { turnUsage, totalTokenUsage, formatTokenUsage, usageRows, groupTurnItems
 
 const props = defineProps({
   turns: { type: Array, default: () => [] },
+  activeTurnId: { type: [String, Number], default: null },
 })
 defineEmits(['preview', 'retry-turn', 'delete-turn'])
+
+const turnRows = computed(() => props.turns.map((turn) => {
+  const hasFooter = !!turn.turnId && turn.turnId !== 'unknown'
+  const usage = turnUsage(turn)
+  return {
+    turnId: turn.turnId,
+    active: turn.turnId === props.activeTurnId,
+    items: groupTurnItems(turn.items),
+    hasFooter,
+    footerReply: hasFooter ? turn.blocks.findLast(isCopyableReply) : null,
+    usage: totalTokenUsage(usage) > 0 ? usage : null,
+  }
+}))
+
+function isCopyableReply(block) {
+  return block.kind === 'reply' && !!String(block.text || '').trim() && !block.toolCalls?.length && block.status !== 'running'
+}
 
 const copiedBlockId = ref('')
 let copyResetTimer = null
@@ -163,10 +187,6 @@ async function copyReply(block) {
 }
 onBeforeUnmount(() => clearTimeout(copyResetTimer))
 
-function usageOf(turn) {
-  const usage = turnUsage(turn)
-  return usage && (usage.estimated || totalTokenUsage(usage) > 0) ? usage : null
-}
 function usageText(usage) {
   if (!usage) return ''
   const pick = (...keys) => {
@@ -190,8 +210,8 @@ function usageText(usage) {
   if (usage.estimated && usage.estimated_tokens) parts.push(`约 ${usage.estimated_tokens}`)
   return parts.join(' · ')
 }
-function usageTitle(turn) {
-  const rows = usageRows(usageOf(turn))
+function usageTitle(usage) {
+  const rows = usageRows(usage)
   return rows.map((row) => `${row.key}: ${row.value}`).join('\n')
 }
 </script>
@@ -240,8 +260,7 @@ function usageTitle(turn) {
 .closing-tag { display: inline-block; margin-bottom: 6px; padding: 1px 7px; border: 1px solid var(--border); border-radius: 5px; color: var(--muted); font-size: 10px; }
 .reply-actions { display: flex; justify-content: flex-start; margin-top: 6px; }
 .copy-btn { opacity: .45; transition: opacity .15s; }
-.reply-body:hover .copy-btn, .copy-btn:focus-visible { opacity: 1; }
-.usage { margin-top: 7px; color: var(--muted); font-size: 11px; }
+.reply-body:hover .copy-btn, .turn-foot:hover .copy-btn, .copy-btn:focus-visible { opacity: 1; }
 .cursor::after { color: var(--accent); content: '▍'; animation: blink 1s steps(1) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 .row-head { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); color: var(--text-2); text-align: left; box-shadow: var(--shadow-sm); }
@@ -253,11 +272,12 @@ function usageTitle(turn) {
 .error-message { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; }
 .error-title { font-size: 12px; font-weight: 650; }
 .note-row { color: var(--muted); font-size: 12px; }
-.turn-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-left: 42px; }
-.usage-chip { display: inline-flex; align-items: baseline; gap: 6px; padding: 2px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--muted); font-size: 11px; }
-.usage-total { color: var(--text-2); font-weight: 600; }
-.usage-est { padding-left: 5px; border-left: 1px solid var(--border); color: var(--warn); font-size: 10px; font-style: normal; }
-.usage-detail { opacity: .85; }
+.turn-foot { display: flex; align-items: center; min-width: 0; gap: 6px; padding-left: 42px; white-space: nowrap; }
+.turn-foot .mini-btn { flex: none; }
+.usage-chip { display: inline-flex; align-items: baseline; min-width: 0; gap: 6px; padding: 2px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--muted); font-size: 11px; }
+.usage-total { flex: none; color: var(--text-2); font-weight: 600; }
+.usage-est { flex: none; padding-left: 5px; border-left: 1px solid var(--border); color: var(--warn); font-size: 10px; font-style: normal; }
+.usage-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; opacity: .85; }
 .mini-btn { padding: 3px 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel); color: var(--text-2); font-size: 12px; cursor: pointer; }
 .mini-btn:hover { border-color: var(--accent); color: var(--accent); }
 .mini-btn.ghost { border-color: transparent; background: transparent; color: var(--muted); }

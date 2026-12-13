@@ -44,7 +44,7 @@ export function groupTurns(events = []) {
 }
 
 function createActivity() {
-  return { kind: 'activity', id: 'activity', blocks: [], usage: [] }
+  return { kind: 'activity', id: 'activity', blocks: [], usage: [], modelCalls: 0, toolCalls: 0, retryCount: 0, outcome: 'incomplete' }
 }
 
 /** 一轮只创建一个执行过程，追加消息只分隔正文，不分隔执行记录。 */
@@ -67,7 +67,9 @@ export function groupActivityBlocks(blocks = [], activity = createActivity()) {
   for (const block of blocks) {
     let entry = block
     if (block.kind === 'reply') {
-      if (block.usage && Object.keys(block.usage).length) activity.usage.push(block.usage)
+      activity.modelCalls += 1
+      activity.outcome = replyOutcome(block)
+      if (totalTokenUsage(block.usage) > 0) activity.usage.push(block.usage)
       const text = String(block.text || '').trim()
       if (!text) continue
       if (!block.toolCalls?.length) {
@@ -77,15 +79,24 @@ export function groupActivityBlocks(blocks = [], activity = createActivity()) {
       // 仅带工具调用的回复属于过程说明，普通正文不因后续事件而被吞掉。
       entry = { kind: 'activity-note', id: `activity-note-${block.id ?? activity.blocks.length}`, text }
     } else if (!['reasoning', 'tool', 'retry'].includes(block.kind)) {
+      if (block.kind === 'error') activity.outcome = block.cancelled ? 'cancelled' : 'failed'
       output.push(block)
       continue
     }
 
+    if (block.kind === 'tool') activity.toolCalls += 1
+    // 重试事件按轮覆盖更新；次数是累计值，不是事件条数。
+    if (block.kind === 'retry') activity.retryCount = Math.max(activity.retryCount, block.retryCount)
     // 在第一条执行记录处插入引用，后续片段只追加内容。
     if (!activity.blocks.length) output.push(activity)
     activity.blocks.push(entry)
   }
   return output
+}
+
+function replyOutcome(block) {
+  if (block.status === 'failed' || block.status === 'cancelled') return block.status
+  return block.status === 'completed' && !block.toolCalls?.length ? 'completed' : 'incomplete'
 }
 
 /**
@@ -97,7 +108,8 @@ export function groupActivityBlocks(blocks = [], activity = createActivity()) {
  * 所以它自然落在「上一轮 AI 回复」与「下一轮 AI 回复」之间。
  */
 function buildTurnItems(turn) {
-  const toolIndex = new Map()
+  const toolByEventId = new Map()
+  const toolByCallId = new Map()
   let retrySeq = 0
   /* 思考、工具、回复都是同级的轨道行，按事件顺序平铺，保证图标与正文左对齐 */
   let sawReasoning = false
@@ -131,7 +143,7 @@ function buildTurnItems(turn) {
       case 'model_reasoning': {
         const text = event.content || event.summary || ''
         if (text) {
-          pushBlock({ kind: 'reasoning', text, summary: excerpt(text), createdAt: event.created_at })
+          pushBlock({ kind: 'reasoning', id: `reasoning-${event.id}`, text, summary: excerpt(text), createdAt: event.created_at })
           sawReasoning = true
         }
         break
@@ -139,48 +151,41 @@ function buildTurnItems(turn) {
       case 'model_reply': {
         /* 兼容只有 reply.reasoning、没有单独 model_reasoning 事件的旧数据 */
         if (!sawReasoning && event.reasoning) {
-          pushBlock({ kind: 'reasoning', text: event.reasoning, summary: excerpt(event.reasoning), createdAt: event.created_at })
+          pushBlock({ kind: 'reasoning', id: `reasoning-${event.id}`, text: event.reasoning, summary: excerpt(event.reasoning), createdAt: event.created_at })
         }
         sawReasoning = false
-        if (event.context?.closing) {
-          pushBlock({
-            kind: 'reply',
-            text: event.content,
-            closing: true,
-            usage: event.usage || null,
-            createdAt: event.created_at
-          })
-          break
-        }
-        if (event.content || event.tool_calls?.length) {
-          pushBlock({
-            kind: 'reply',
-            text: event.content || '',
-            toolCalls: event.tool_calls || [],
-            round: event.round,
-            usage: event.usage || null,
-            createdAt: event.created_at
-          })
-        }
+        // 即使回复没有正文或 usage，也代表已经发起了一次模型调用。
+        pushBlock({
+          kind: 'reply',
+          id: event.id,
+          text: event.content || '',
+          closing: !!event.context?.closing,
+          status: event.status,
+          toolCalls: event.tool_calls || [],
+          round: event.round,
+          usage: event.usage || null,
+          createdAt: event.created_at
+        })
         break
       }
       case 'tool_call': {
         const block = {
           kind: 'tool',
           id: event.id,
-          callId: event.arguments?.id || event.context?.id,
+          callId: event.context?.id || event.arguments?.id,
           name: event.name || event.summary,
           arguments: event.arguments?.arguments ?? event.arguments,
           status: event.status,
           result: event.result,
           createdAt: event.created_at
         }
-        toolIndex.set(block.callId, block)
+        if (block.id != null) toolByEventId.set(block.id, block)
+        if (block.callId) toolByCallId.set(block.callId, block)
         pushBlock(block)
         break
       }
       case 'tool_result': {
-        const block = toolIndex.get(event.tool_call_id)
+        const block = toolByEventId.get(event.parent_event_id) || toolByCallId.get(event.tool_call_id)
         if (block) {
           block.status = event.status
           block.result = event.result
@@ -268,15 +273,17 @@ export function turnUsage(turn) {
   const replies = (turn?.blocks || []).filter((block) => block.kind === 'reply' && block.usage)
   if (replies.length) {
     const merged = {}
+    let total = 0
     for (const block of replies) {
       const usage = block.usage
+      total += totalTokenUsage(usage)
       for (const [key, value] of Object.entries(usage)) {
         if (typeof value === 'number' && Number.isFinite(value)) {
           merged[key] = (merged[key] || 0) + value
         }
       }
     }
-    return { ...merged, estimated: false }
+    return { ...merged, total_tokens: total, estimated: false }
   }
 
   /* 没有真实 usage：按事件文本长度估算（与 awake 的字符数 × 2 一致） */

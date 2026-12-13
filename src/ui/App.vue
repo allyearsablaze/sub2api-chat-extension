@@ -87,30 +87,33 @@
           </div>
         </div>
 
-        <main ref="scrollBox" class="main" @scroll="onChatScroll" @wheel.passive="onChatIntent" @touchstart.passive="onChatIntent">
-          <div class="wrap">
-            <EventTimeline
-              v-if="visibleTurns.length"
-              :turns="visibleTurns"
-              @preview="preview = $event"
-              @retry-turn="retryTurn"
-              @delete-turn="deleteTurn"
-            />
+        <div class="chat-history">
+          <main ref="scrollBox" class="main" @scroll="onChatScroll">
+            <div ref="scrollContent" class="wrap">
+              <EventTimeline
+                v-if="visibleTurns.length"
+                :turns="visibleTurns"
+                :active-turn-id="activeTurnId"
+                @preview="preview = $event"
+                @retry-turn="retryTurn"
+                @delete-turn="deleteTurn"
+              />
 
-            <div v-else-if="!demoMode" class="empty">
-              <div class="empty-orbit"><span>✦</span></div>
-              <div class="empty-kicker">准备开始</div>
-              <h2>{{ emptyTitle }}</h2>
-              <p>{{ emptyHint }}</p>
+              <div v-else-if="!demoMode" class="empty">
+                <div class="empty-orbit"><span>✦</span></div>
+                <div class="empty-kicker">准备开始</div>
+                <h2>{{ emptyTitle }}</h2>
+                <p>{{ emptyHint }}</p>
+              </div>
             </div>
-          </div>
+          </main>
           <button
             v-if="showJumpToLatest"
             class="jump-latest"
             type="button"
-            @click="scrollToBottom(true)"
+            @click="scrollToLatest"
           >↓ 回到最新</button>
-        </main>
+        </div>
 
         <Composer
           ref="composerRef"
@@ -162,7 +165,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, nextTick, watch, shallowRef } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch, shallowRef } from 'vue'
 import EventTimeline from './components/EventTimeline.vue'
 import SessionRail from './components/SessionRail.vue'
 import Composer from './components/Composer.vue'
@@ -209,9 +212,14 @@ const runningTask = ref(null)
  * 用一个显式状态覆盖整个生命周期，没有空档。 */
 const sessionBusy = ref(false)
 const queuedTasks = ref([])
+const activeTurnId = ref(null)
 const scrollBox = ref(null)
-const stickToBottom = ref(true)
-const showJumpToLatest = computed(() => visibleTurns.value.length > 0 && !stickToBottom.value)
+const scrollContent = ref(null)
+const awayFromLatest = ref(false)
+let followLatest = true
+let lastScrollTop = 0
+let scrollObserver
+const showJumpToLatest = computed(() => visibleTurns.value.length > 0 && awayFromLatest.value)
 const composerRef = ref(null)
 const railOpen = ref(false)          // 窄屏会话抽屉
 const paramOpen = ref(false)
@@ -317,7 +325,7 @@ const demoEvents = [
   { id: 'demo-reason-1', event_type: 'model_reasoning', turn_id: 'demo-turn-1', created_at: '2026-05-19T10:24:02', content: '先查阅发布说明，再从新增功能与修复项中整理后续验证工作。' },
   { id: 'demo-call-1', event_type: 'tool_call', turn_id: 'demo-turn-1', created_at: '2026-05-19T10:24:03', name: 'web_fetch', status: 'completed', arguments: { id: 'call_demo_1', arguments: { url: 'https://example.com/releases/v2', method: 'GET' } }, result: { status: 200, content: '版本 2.4：新增批量导出；优化对话搜索；修复附件上传后重试时内容丢失。' } },
   { id: 'demo-result-1', event_type: 'tool_result', turn_id: 'demo-turn-1', created_at: '2026-05-19T10:24:04', tool_call_id: 'call_demo_1', name: 'web_fetch', status: 'completed', result: { status: 200, content: '版本 2.4：新增批量导出；优化对话搜索；修复附件上传后重试时内容丢失。' } },
-  { id: 'demo-reply-1', event_type: 'model_reply', turn_id: 'demo-turn-1', created_at: '2026-05-19T10:24:06', content: '## 版本 2.4\n\n- 新增批量导出，并优化对话搜索。\n- 修复附件上传后重试时内容丢失。\n\n### 跟进事项\n\n- [ ] 验证批量导出与大数据量表现\n- [ ] 收集搜索改版反馈\n- [ ] 回归测试附件重试', usage: { prompt_tokens: 842, completion_tokens: 116, total_tokens: 958 } },
+  { id: 'demo-reply-1', event_type: 'model_reply', turn_id: 'demo-turn-1', status: 'completed', created_at: '2026-05-19T10:24:06', content: '## 版本 2.4\n\n- 新增批量导出，并优化对话搜索。\n- 修复附件上传后重试时内容丢失。\n\n### 跟进事项\n\n- [ ] 验证批量导出与大数据量表现\n- [ ] 收集搜索改版反馈\n- [ ] 回归测试附件重试', usage: { prompt_tokens: 842, completion_tokens: 116, total_tokens: 958 } },
 ]
 const visibleTurns = computed(() => demoMode && !turns.value.length ? groupTurns(demoEvents) : turns.value)
 const rateText = computed(() => {
@@ -726,7 +734,7 @@ async function selectSession(id) {
   // 记住当前会话，刷新后自动恢复（否则参数面板读不到已保存的值）
   settings.value = saveSettings({ lastSessionId: id })
   statusText.value = events.value.length ? '已恢复历史' : '就绪'
-  await scrollToBottom(true)
+  await scrollToLatest()
 }
 
 async function refreshQueueView() {
@@ -942,8 +950,10 @@ async function executeTask(task, signal) {
         sessionId: session.value?.id ?? null,
       },
       emit: (evt) => {
-        if (evt?.type === 'event' && evt.event) upsertEvent(evt.event)
-        else if (evt?.type === 'notice') statusText.value = evt.text || statusText.value
+        if (evt?.type === 'event' && evt.event) {
+          if (evt.event.event_type === 'user_message') activeTurnId.value = evt.event.turn_id
+          upsertEvent(evt.event)
+        } else if (evt?.type === 'notice') statusText.value = evt.text || statusText.value
       },
     })
     statusText.value = '完成'
@@ -957,10 +967,10 @@ async function executeTask(task, signal) {
     }
   } finally {
     runningTask.value = null
+    activeTurnId.value = null
     abortCtl = null
     /* 这里不清 sessionBusy：此时队列里那条任务还是 running。
      * 交给 queue 的 onIdle 回调——队列彻底空转时才代表真的空了。 */
-    await scrollToBottom()
   }
 }
 
@@ -994,7 +1004,6 @@ function upsertEvent(incoming) {
   if (idx === -1) list.push(incoming)
   else if ((incoming.revision ?? 1) >= (list[idx].revision ?? 1)) list[idx] = incoming
   events.value = [...list]
-  scrollToBottom()
 }
 
 async function retryTurn(turnId) {
@@ -1025,7 +1034,7 @@ async function retryTurn(turnId) {
 /** 删除单轮。引擎层会连带清理该轮产生的图片缓存。 */
 async function deleteTurn(turnId) {
   if (!session.value) return
-  await removeTurn(session.value.id, turnId).catch(() => {})
+  await removeTurn(session.value.id, turnId)
   events.value = await listEventVos(session.value.id)
   if (preview.value) preview.value = null
   await refreshSessions()
@@ -1033,29 +1042,43 @@ async function deleteTurn(turnId) {
 }
 
 // ── 滚动 ──
-function onChatIntent() {
-  stickToBottom.value = false
-}
-
 function onChatScroll() {
   const box = scrollBox.value
   if (!box) return
-  const distance = box.scrollHeight - box.scrollTop - box.clientHeight
-  stickToBottom.value = distance < 96
+  const { scrollTop } = box
+  const distance = box.scrollHeight - scrollTop - box.clientHeight
+  // scrollTop 可以是小数，容器高度是整数；留一点像素误差。
+  awayFromLatest.value = distance > 2
+  // 新内容到达时，上一帧自动贴底的 scroll 事件可能刚好在这一帧派发；
+  // 只有视口确实往上移动，才退出跟随模式。
+  if (!awayFromLatest.value || scrollTop < lastScrollTop) followLatest = !awayFromLatest.value
+  lastScrollTop = scrollTop
 }
 
-async function scrollToBottom(force = false) {
-  await nextTick()
+function syncChatScroll() {
   const box = scrollBox.value
   if (!box) return
-  if (force) stickToBottom.value = true
-  if (stickToBottom.value) box.scrollTop = box.scrollHeight
+  if (followLatest) box.scrollTop = box.scrollHeight
+  onChatScroll()
 }
-watch(() => events.value.length, () => scrollToBottom())
+
+async function scrollToLatest() {
+  await nextTick()
+  followLatest = true
+  syncChatScroll()
+}
+
+onBeforeUnmount(() => scrollObserver?.disconnect())
 
 onMounted(async () => {
   initTheme()
-  if (demoMode) stickToBottom.value = false
+  if (demoMode) {
+    followLatest = false
+    onChatScroll()
+  }
+  scrollObserver = new ResizeObserver(syncChatScroll)
+  scrollObserver.observe(scrollBox.value)
+  scrollObserver.observe(scrollContent.value)
   // 工具超时存在 config 表，进页面时读一次
   try {
     const secs = await getConfigValue('tool_timeout_secs', 60)
@@ -1065,7 +1088,8 @@ onMounted(async () => {
   if (demoMode) {
     await nextTick()
     if (scrollBox.value) scrollBox.value.scrollTop = 0
-    stickToBottom.value = false
+    followLatest = false
+    onChatScroll()
   }
   // 诊断：便于排查「配了生图却不生效」这类现场问题
   if (typeof window !== 'undefined') {
@@ -1162,12 +1186,13 @@ html[data-theme='dark'] .notice.err { background: #2a0e0e; color: #f87171; borde
 .demo-pill { padding: 3px 9px; border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border)); border-radius: 999px; color: var(--accent); background: var(--accent-soft); font-size: 10px; }
 .connection-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--border-strong); }
 .connection-dot.ready { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 16%, transparent); }
+.chat-history { flex: 1 1 auto; min-height: 0; min-width: 0; display: flex; flex-direction: column; position: relative; }
 .main { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 28px 18px 32px; min-width: 0; position: relative; }
 .wrap { width: min(100%, var(--content-width)); margin: 0 auto; }
 
 .jump-latest {
-  position: sticky; bottom: 12px; float: right; z-index: 3;
-  margin: -42px 10px 8px 0; padding: 7px 12px;
+  position: absolute; right: 16px; bottom: 12px; z-index: 3;
+  padding: 7px 12px;
   border: 1px solid var(--border); border-radius: 999px;
   background: var(--panel); color: var(--text); box-shadow: var(--shadow);
   cursor: pointer; font: inherit; font-size: 12px;
