@@ -33,6 +33,7 @@
                 :activity="block"
                 :active="row.active"
                 @preview="$emit('preview', $event)"
+                @activity-toggle="$emit('activity-toggle')"
               />
 
               <div v-else-if="block.kind === 'reply'" class="reply-body">
@@ -77,9 +78,12 @@
         </span>
       </div>
     </div>
-    <div v-if="copiedBlockId" class="copy-live" role="status" aria-live="polite">
-      {{ copiedBlockId === 'copy-failed' ? '复制失败' : '回复已复制' }}
-    </div>
+    <div v-if="copiedBlockId" class="copy-live" role="status" aria-live="polite">回复已复制</div>
+    <dialog ref="copyDialog" class="copy-dialog" aria-label="手动复制回复" @close="clearManualCopy">
+      <p>浏览器未允许自动写入剪贴板。回复的原始 Markdown 已选中，请手动复制。</p>
+      <textarea ref="copyField" aria-label="回复的原始 Markdown" rows="8" readonly></textarea>
+      <form method="dialog"><button class="mini-btn">关闭</button></form>
+    </dialog>
   </div>
 </template>
 
@@ -94,7 +98,7 @@ const props = defineProps({
   turns: { type: Array, default: () => [] },
   activeTurnId: { type: [String, Number], default: null },
 })
-defineEmits(['preview', 'retry-turn', 'delete-turn'])
+defineEmits(['preview', 'retry-turn', 'delete-turn', 'activity-toggle'])
 
 const turnRows = computed(() => props.turns.map((turn) => {
   const hasFooter = !!turn.turnId && turn.turnId !== 'unknown'
@@ -114,6 +118,8 @@ function isCopyableReply(block) {
 }
 
 const copiedBlockId = ref('')
+const copyDialog = ref(null)
+const copyField = ref(null)
 let copyResetTimer = null
 let seq = 0
 const keyCache = new WeakMap()
@@ -159,29 +165,65 @@ function renderMarkdown(text) {
   }
 }
 function copyLabel(block) {
-  if (copiedBlockId.value === 'copy-failed') return '复制失败'
   return copiedBlockId.value === blockKey(block) ? '已复制' : '复制'
 }
-async function copyReply(block) {
-  const id = blockKey(block)
+function clipboardBlocked() {
+  const policy = document.permissionsPolicy ?? document.featurePolicy
+  const features = policy?.features?.()
+  if (features && !features.includes('clipboard-write')) return false
+  return policy?.allowsFeature?.('clipboard-write') === false
+}
+function clearManualCopy() {
+  if (copyField.value && !copyDialog.value?.open) copyField.value.value = ''
+}
+function showManualCopy(text) {
+  const dialog = copyDialog.value
+  const field = copyField.value
+  if (!dialog || !field) return
+  copiedBlockId.value = ''
+  field.value = text
+  dialog.showModal()
+  field.focus({ preventScroll: true })
+  field.select()
+}
+function copyWithSelection(text) {
+  const focus = document.activeElement
+  const field = document.createElement('textarea')
+  field.value = text
+  field.readOnly = true
+  Object.assign(field.style, { position: 'fixed', top: '0', left: '0', opacity: '0' })
+  document.body.appendChild(field)
   try {
-    if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(String(block.text || ''))
-    else {
-      const field = document.createElement('textarea')
-      field.value = String(block.text || '')
-      field.setAttribute('readonly', '')
-      field.style.position = 'fixed'
-      field.style.opacity = '0'
-      document.body.appendChild(field)
-      field.select()
-      const copied = document.execCommand('copy')
-      field.remove()
-      if (!copied) throw new Error('clipboard unavailable')
-    }
-    copiedBlockId.value = id
-  } catch (_) {
-    copiedBlockId.value = 'copy-failed'
+    field.focus({ preventScroll: true })
+    field.select()
+    return document.execCommand('copy')
+  } finally {
+    field.remove()
+    focus?.focus({ preventScroll: true })
   }
+}
+async function copyReply(block) {
+  const text = String(block.text || '')
+  if (clipboardBlocked()) {
+    showManualCopy(text)
+    return
+  }
+  let copied
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      copied = true
+    } else {
+      copied = copyWithSelection(text)
+    }
+  } catch (_) {
+    copied = false
+  }
+  if (!copied) {
+    showManualCopy(text)
+    return
+  }
+  copiedBlockId.value = blockKey(block)
   clearTimeout(copyResetTimer)
   copyResetTimer = setTimeout(() => { copiedBlockId.value = '' }, 1800)
 }
@@ -282,6 +324,11 @@ function usageTitle(usage) {
 .mini-btn:hover { border-color: var(--accent); color: var(--accent); }
 .mini-btn.ghost { border-color: transparent; background: transparent; color: var(--muted); }
 .copy-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+.copy-dialog { width: min(560px, calc(100% - 32px)); padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); color: var(--text); box-shadow: var(--shadow); }
+.copy-dialog::backdrop { background: rgb(0 0 0 / 40%); }
+.copy-dialog p { margin: 0 0 10px; font-size: 13px; }
+.copy-dialog textarea { display: block; width: 100%; padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel-2); color: var(--text); resize: vertical; }
+.copy-dialog form { display: flex; justify-content: flex-end; margin-top: 10px; }
 @media (max-width: 760px) {
   .timeline { gap: 30px; }
   .turn { gap: 13px; }

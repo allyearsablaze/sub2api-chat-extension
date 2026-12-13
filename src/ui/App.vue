@@ -95,6 +95,7 @@
                 :turns="visibleTurns"
                 :active-turn-id="activeTurnId"
                 @preview="preview = $event"
+                @activity-toggle="preserveChatScroll"
                 @retry-turn="retryTurn"
                 @delete-turn="deleteTurn"
               />
@@ -1060,6 +1061,18 @@ function syncChatScroll() {
   if (!box) return
   if (followLatest) box.scrollTop = box.scrollHeight
   onChatScroll()
+}
+
+async function preserveChatScroll() {
+  const box = scrollBox.value
+  if (!box) return
+  const previousTop = box.scrollTop
+  await nextTick()
+  if (scrollBox.value !== box) return
+  // 手动折叠只改布局，不是新消息；同步位置后，尺寸监听才会处理这次变化。
+  box.scrollTop = previousTop
+  onChatScroll()
+  followLatest = !awayFromLatest.value
 }
 
 async function scrollToLatest() {

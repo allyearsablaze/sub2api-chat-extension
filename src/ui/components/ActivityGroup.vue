@@ -1,6 +1,6 @@
 <template>
   <section class="activity-group" :class="{ expanded: isOpen }">
-    <button class="activity-summary" type="button" :aria-expanded="isOpen" @click="openOverride = !isOpen">
+    <button class="activity-summary" type="button" :aria-expanded="isOpen" @click="toggleActivity">
       <svg class="activity-mark" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M6.5 2.5 8 6l3.5 1.5L8 9l-1.5 3.5L5 9 1.5 7.5 5 6l1.5-3.5ZM12.5 2v4m-2-2h4m-2 6v4m-2-2h4" />
       </svg>
@@ -87,7 +87,7 @@ const props = defineProps({
   activity: { type: Object, required: true },
   active: { type: Boolean, default: false },
 })
-defineEmits(['preview'])
+const emit = defineEmits(['preview', 'activity-toggle'])
 
 const openOverride = ref(null)
 const isOpen = computed(() => openOverride.value ?? props.active)
@@ -121,11 +121,16 @@ function excerpt(value, limit = 72) {
 function entryKey(block, index) {
   return block.id || `${block.kind}-${index}`
 }
+function toggleActivity() {
+  openOverride.value = !isOpen.value
+  emit('activity-toggle')
+}
 function toggleSet(state, key) {
   const next = new Set(state.value)
   if (next.has(key)) next.delete(key)
   else next.add(key)
   state.value = next
+  emit('activity-toggle')
 }
 function isReasoningOpen(key) { return openReasoning.value.has(key) }
 function toggleReasoning(key) { toggleSet(openReasoning, key) }

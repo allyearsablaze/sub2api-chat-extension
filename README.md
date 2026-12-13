@@ -4,10 +4,6 @@ Sub2API 的独立 Web 对话前端 —— 一个可单独部署的静态站点�
 
 **选密钥 → 自动拉模型 → 对话 / 生图 / 编图**，带推理内容展示、工具调用循环、图片句柄串联。
 
-<p align="center">
-  <img src="images/main.webp" alt="主界面" width="880">
-</p>
-
 ## 特性
 
 | 模块 | 说明 |
@@ -25,41 +21,18 @@ Sub2API 的独立 Web 对话前端 —— 一个可单独部署的静态站点�
 
 ### 主界面
 
-思考过程、工具调用、时间戳、Token 用量都在时间线上。
+执行摘要、时间戳和 Token 用量都在时间线上。回复下方可复制回复、删除本轮，并查看本轮用量。
 
 <p align="center">
   <img src="images/main.webp" alt="主界面" width="880">
 </p>
 
-### 模型参数
+### 执行过程
 
-左：Chat Completions 的完整字段；右：Messages 协议开启 thinking 后出现的推理强度与预算。
-
-<table>
-<tr>
-<td width="50%"><img src="images/params.webp" alt="Chat Completions 参数"></td>
-<td width="50%"><img src="images/params-anthropic.webp" alt="Anthropic 参数"></td>
-</tr>
-<tr>
-<td align="center"><sub>Chat Completions：常用平铺，高级折叠</sub></td>
-<td align="center"><sub>Messages：thinking 开启后联动显示</sub></td>
-</tr>
-</table>
-
-### 生图与编辑
-
-生成一张，再基于它改背景。第二张的 `parent_id` 指向第一张，形成可追溯的链路。
+点击执行摘要可展开思考、工具参数、返回结果和用量明细，消息区会保留当前阅读位置。
 
 <p align="center">
-  <img src="images/image-edit.webp" alt="生图与编辑" width="820">
-</p>
-
-### 设置
-
-生图分组、生图模型、工具超时、全局系统提示词。
-
-<p align="center">
-  <img src="images/settings.webp" alt="设置" width="560">
+  <img src="images/activity.webp" alt="展开执行过程后显示思考、工具参数和返回结果" width="880">
 </p>
 
 ### 深色主题
@@ -70,18 +43,11 @@ Sub2API 的独立 Web 对话前端 —— 一个可单独部署的静态站点�
 
 ### 移动端
 
-<table>
-<tr>
-<td width="34%"><img src="images/mobile.webp" alt="移动端"></td>
-<td width="34%"><img src="images/mobile-drawer.webp" alt="会话抽屉"></td>
-<td width="32%"><img src="images/rail-actions.webp" alt="会话操作"></td>
-</tr>
-<tr>
-<td align="center"><sub>顶栏 ☰ 与 ＋，可直接新建会话</sub></td>
-<td align="center"><sub>会话栏变抽屉</sub></td>
-<td align="center"><sub>重命名 / 清空 / 删除</sub></td>
-</tr>
-</table>
+窄屏下可从顶栏打开会话抽屉或直接新建会话。
+
+<p align="center">
+  <img src="images/mobile.webp" alt="移动端对话界面" width="390">
+</p>
 
 ## 快速开始
 
@@ -103,6 +69,10 @@ npm run build    # 产出 dist/
 ```
 
 浏览器需要已登录 sub2api（读取同源 Cookie / localStorage 里的 Token）。
+
+通过 iframe 嵌入时，一键复制需要宿主允许 `clipboard-write`。可在对应 iframe 上设置
+`allow="clipboard-write"`，并确认祖先页面的 `Permissions-Policy` 响应头没有禁用该能力。
+权限受限时，页面会选中回复的原始 Markdown，供手动复制。
 
 ## 与 SmartPageAgent 的关系
 

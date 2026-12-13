@@ -51,7 +51,7 @@ const server = http.createServer((req,res)=> {
   await page.evaluate(()=>localStorage.setItem('auth_token','test-user'));
   await page.reload(); await wait();
   const keySelect = page.locator('.topbar select').nth(0), modelSelect = page.locator('.topbar select').nth(1);
-  const create = async()=> { await page.locator('.rail-head .icon-btn').click(); await page.waitForFunction(()=>!document.querySelector('textarea')?.disabled); };
+  const create = async()=> { await page.locator('.rail-head .icon-btn').click(); await page.waitForFunction(()=>!document.querySelector('.composer textarea')?.disabled); };
   const open = async()=> {await page.getByTitle('模型参数',{exact:true}).click(); await page.locator('.dialog').waitFor();};
   const field = (name)=>page.locator('.dialog .field').filter({hasText:name});
   const save = async()=> {await page.locator('.dialog .btn.primary',{hasText:'保存'}).click(); await page.waitForFunction(()=>document.querySelector('.foot-hint .status')?.textContent.includes('参数已保存'));};
@@ -74,7 +74,7 @@ const server = http.createServer((req,res)=> {
     return { rows, ui:JSON.parse(localStorage.getItem('s2chat_ui_state_v1')||'{}'), list:JSON.parse(localStorage.getItem('s2chat_session_cache_v1')||'{}') };
   });
   const send = async(text)=> {
-    await page.locator('textarea').fill(text); await page.locator('.composer .btn.primary').click();
+    await page.locator('.composer textarea').fill(text); await page.locator('.composer .btn.primary').click();
     await page.waitForFunction(()=>document.querySelector('.composer .btn.primary')?.textContent.trim()==='发送');
   };
   // Non-first key and non-first model, exactly the user's values.
@@ -200,7 +200,7 @@ const server = http.createServer((req,res)=> {
   eq('no cross-key parameter leak',(await read()).context,'');
   // Busy guard: no new session while request still in flight.
   await create(); delay=1000;
-  await page.locator('textarea').fill('慢请求');await page.locator('.composer .btn.primary').click();
+  await page.locator('.composer textarea').fill('慢请求');await page.locator('.composer .btn.primary').click();
   const count=await page.locator('.session-item').count();
   await page.locator('.rail-head .icon-btn').click();
   eq('busy guard blocks create',await page.locator('.session-item').count(),count);
@@ -215,13 +215,74 @@ const server = http.createServer((req,res)=> {
   eq('completed activity starts collapsed',await summary.getAttribute('aria-expanded'),'false');
   eq('collapsed header shows factual counts',await summary.locator('.activity-meta').textContent(),'· 模型调用 1 次 · 工具调用 1 次');
   eq('collapsed header does not include reasoning',await summary.textContent().then(text=>text.includes('先查阅')),false);
+  const demoMain=demo.locator('.main');
+  await demoMain.evaluate(el=>{
+    const wrap=el.querySelector('.wrap');
+    const padding=parseFloat(getComputedStyle(el).paddingTop)+parseFloat(getComputedStyle(el).paddingBottom);
+    const spacer=document.createElement('div');
+    spacer.style.height=`${Math.max(0,el.clientHeight-wrap.offsetHeight-padding+56)}px`;
+    wrap.append(spacer);
+    el.scrollTop=el.scrollHeight;
+    el.dispatchEvent(new Event('scroll'));
+  });
+  const scrollMetrics=()=>demoMain.evaluate(el=>({top:el.scrollTop,height:el.scrollHeight,viewport:el.clientHeight}));
+  const waitForLayout=()=>demo.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const beforeExpand=await scrollMetrics();
+  eq('activity scroll test starts at bottom',beforeExpand.height-beforeExpand.top-beforeExpand.viewport<=2,true);
   await summary.click();
+  await waitForLayout();
+  const afterExpand=await scrollMetrics();
+  eq('expanding at bottom grows content without moving the viewport',[afterExpand.height>beforeExpand.height,afterExpand.top],[true,beforeExpand.top]);
   eq('expanded activity keeps tool and provider usage',[
     await demo.getByRole('button',{name:/web_fetch/}).count(),await demo.locator('.activity-usage').textContent(),
   ],[1,'已上报 Token：958']);
+  await demoMain.evaluate(el=>el.scrollTop=16);
+  await waitForLayout();
+  const readingTop=(await scrollMetrics()).top;
   await demo.getByRole('button',{name:/思考/}).click();
+  await waitForLayout();
   eq('reasoning is available in details',await demo.locator('.reasoning-copy').filter({hasText:'先查阅'}).count(),1);
+  eq('opening reasoning preserves the reading position',(await scrollMetrics()).top,readingTop);
+  await demo.getByRole('button',{name:/web_fetch/}).click();
+  await waitForLayout();
+  eq('opening tool details preserves the reading position',(await scrollMetrics()).top,readingTop);
+  await demo.getByRole('button',{name:'回到最新',exact:false}).click();
+  await summary.evaluate(el=>el.click());
+  await waitForLayout();
+  const afterCollapse=await scrollMetrics();
+  eq('collapse only clamps when the old position is out of range',afterCollapse.top,Math.max(0,afterCollapse.height-afterCollapse.viewport));
+  await demo.context().addInitScript(()=>{
+    window.__clipboardAttempts=0;
+    Object.defineProperty(navigator,'clipboard',{value:{writeText:async()=>{window.__clipboardAttempts+=1;}}});
+  });
+  await demo.evaluate(url=>{
+    const frame=document.createElement('iframe');
+    frame.id='clipboard-test-frame';
+    frame.allow="clipboard-write 'none'";
+    frame.src=url;
+    Object.assign(frame.style,{position:'fixed',inset:'0',width:'100%',height:'100%',zIndex:'999'});
+    document.body.append(frame);
+  },`${base}?demo=1`);
+  const embedded=demo.frameLocator('#clipboard-test-frame');
+  const embeddedCopy=embedded.getByRole('button',{name:'复制',exact:true}).first();
+  await embeddedCopy.click();
+  const manual=embedded.getByRole('dialog',{name:'手动复制回复'});
+  const raw=manual.getByRole('textbox',{name:'回复的原始 Markdown'});
+  await raw.waitFor();
+  eq('iframe policy blocks writes before clipboard API is called',await raw.evaluate(()=>window.__clipboardAttempts),0);
+  const selected=await raw.evaluate(el=>({value:el.value,selection:el.value.slice(el.selectionStart,el.selectionEnd)}));
+  eq('clipboard restriction offers preselected raw markdown',[selected.value.startsWith('## 版本 2.4'),selected.selection===selected.value],[true,true]);
+  await raw.press('Escape');
+  await manual.waitFor({state:'hidden'});
+  eq('manual copy does not report false success',await embeddedCopy.textContent(),'复制');
   await demo.close();
+  await page.evaluate(()=>{navigator.clipboard.writeText=async()=>{throw new DOMException('Not allowed','NotAllowedError');};});
+  await page.getByRole('button',{name:'复制',exact:true}).first().click();
+  const rejectedWrite=page.getByRole('dialog',{name:'手动复制回复'});
+  await rejectedWrite.waitFor();
+  eq('denied clipboard API write also offers manual copy',await rejectedWrite.getByRole('textbox').inputValue(),'测试回复完成');
+  await rejectedWrite.getByRole('button',{name:'关闭'}).click();
+  await rejectedWrite.waitFor({state:'hidden'});
   eq('no JS errors',errors,[]);
 
   await browser.close();server.close();console.log(`RESULT ${passes} passed`);
