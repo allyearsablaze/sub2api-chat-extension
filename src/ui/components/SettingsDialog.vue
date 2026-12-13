@@ -124,7 +124,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { pickImageModels } from '../../engine/runtime/tools/image.js'
 
 const props = defineProps({
@@ -139,6 +139,8 @@ const emit = defineEmits(['close', 'update', 'reset'])
 
 const imageModels = ref([])
 const imageModelsLoading = ref(false)
+let modelRequestId = 0
+let modelRequestController = null
 
 /** 可生图的分组：平台支持 + allow_image_generation */
 const imageCapableGroups = computed(() => {
@@ -166,24 +168,35 @@ const activeLabel = computed(() => {
 })
 
 async function loadModels() {
+  const requestId = ++modelRequestId
+  modelRequestController?.abort()
+  modelRequestController = null
   const g = imageCapableGroups.value.find((x) => Number(x.groupId) === Number(props.groupId))
-  if (!g) { imageModels.value = []; return }
+  if (!g) {
+    imageModels.value = []
+    imageModelsLoading.value = false
+    return
+  }
+  const controller = new AbortController()
+  modelRequestController = controller
   imageModelsLoading.value = true
   try {
     // 直接用该分组的密钥拉模型，再筛出生图模型
-    const gw = g.platform === 'anthropic' || g.platform === 'typesafe' ? 'anthropic' : 'openai'
     const url = (g.platform === 'gemini' || g.platform === 'antigravity') ? '/v1beta/models' : '/v1/models'
-    const res = await fetch(url, { headers: { Authorization: 'Bearer ' + g.key } })
+    const res = await fetch(url, { headers: { Authorization: 'Bearer ' + g.key }, signal: controller.signal })
     if (!res.ok) throw new Error('HTTP ' + res.status)
     const j = await res.json()
     let ids = []
     if (Array.isArray(j.data)) ids = j.data.map((m) => m.id || m.name).filter(Boolean)
     else if (Array.isArray(j.models)) ids = j.models.map((m) => String(m.name || '').replace(/^models\//, '')).filter(Boolean)
-    imageModels.value = pickImageModels(Array.from(new Set(ids)), g.platform)
+    if (requestId === modelRequestId) imageModels.value = pickImageModels(Array.from(new Set(ids)), g.platform)
   } catch (_) {
-    imageModels.value = []
+    if (requestId === modelRequestId) imageModels.value = []
   } finally {
-    imageModelsLoading.value = false
+    if (requestId === modelRequestId) {
+      imageModelsLoading.value = false
+      modelRequestController = null
+    }
   }
 }
 
@@ -194,7 +207,16 @@ function onGroupChange(e) {
 
 watch(() => [props.open, props.groupId], () => {
   if (props.open && props.groupId) loadModels()
+  else {
+    modelRequestId += 1
+    modelRequestController?.abort()
+    modelRequestController = null
+    imageModels.value = []
+    imageModelsLoading.value = false
+  }
 }, { immediate: true })
+
+onBeforeUnmount(() => modelRequestController?.abort())
 </script>
 
 <style scoped>

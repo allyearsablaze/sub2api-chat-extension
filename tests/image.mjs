@@ -3,12 +3,36 @@ import { readFile } from 'node:fs/promises'
 import { createServer } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { chromium } from 'playwright'
+import { createRequire } from 'node:module'
+const require = createRequire(import.meta.url)
+const { launchBrowser } = require('./browser.cjs')
 import { withImageEditHandles } from '../src/engine/model/message_content.js'
 import { buildImageOptions } from '../src/engine/runtime/tools/image_options.js'
 import { parseImageResults, imageExtension } from '../src/engine/common/image.js'
 import { isImageModel, registerImageTool } from '../src/engine/runtime/tools/image.js'
 import { registerImageEditTool } from '../src/engine/runtime/tools/image_edit.js'
+import { webFetchTool } from '../src/engine/runtime/tools/web.js'
 import { toolRegistry } from '../src/engine/runtime/tools/registry.js'
+
+await assert.rejects(webFetchTool.handler({ url: 'http://127.0.0.1/' }), { code: 'WEB_FETCH_PRIVATE_HOST' })
+await assert.rejects(webFetchTool.handler({ url: 'http://169.254.169.254/latest/meta-data/' }), { code: 'WEB_FETCH_PRIVATE_HOST' })
+await assert.rejects(webFetchTool.handler({ url: 'http://user:pass@example.com/' }), { code: 'WEB_FETCH_CREDENTIALS_BLOCKED' })
+await assert.rejects(webFetchTool.handler({ url: 'http://localhost/' }), { code: 'WEB_FETCH_PRIVATE_HOST' })
+await assert.rejects(webFetchTool.handler({ url: 'http://[::1]/' }), { code: 'WEB_FETCH_PRIVATE_HOST' })
+
+const originalFetch = globalThis.fetch
+try {
+  let requestOptions
+  globalThis.fetch = async (_url, options) => {
+    requestOptions = options
+    return new Response('ok', { headers: { 'content-type': 'text/plain' } })
+  }
+  const result = await webFetchTool.handler({ url: 'https://public.example/article' })
+  assert.equal(result.content, 'ok')
+  assert.equal(requestOptions.redirect, 'error')
+} finally {
+  globalThis.fetch = originalFetch
+}
 
 const hint = withImageEditHandles('combine', [
   { is_image: false, file_name: 'notes.txt' },
@@ -127,7 +151,7 @@ let browser
 try {
   await server.listen()
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`
-  browser = await chromium.launch({ headless: true })
+  browser = await launchBrowser(chromium)
   const page = await browser.newPage({ acceptDownloads: true })
   const errors = []
   page.on('pageerror', error => errors.push(error.message))

@@ -17,8 +17,10 @@ function ensureIndexes(db, tx) {
 
 export function openDatabase() {
   if (dbPromise) return dbPromise
-  dbPromise = new Promise((resolve, reject) => {
+  let opening
+  opening = new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION)
+    let settled = false
     request.onupgradeneeded = (event) => {
       const db = request.result
       const tx = request.transaction
@@ -35,13 +37,33 @@ export function openDatabase() {
     }
     request.onsuccess = () => {
       const db = request.result
-      db.onversionchange = () => db.close()
+      db.onversionchange = () => {
+        db.close()
+        if (dbPromise === opening) dbPromise = null
+      }
+      if (settled) {
+        db.close()
+        return
+      }
+      settled = true
       resolve(db)
     }
-    request.onerror = () => reject(new AppError(`打开数据库失败：${request.error?.message}`, 'DB_OPEN_FAILED'))
-    request.onblocked = () => reject(new AppError('数据库被其他页面占用，请关闭重复打开的控制台', 'DB_BLOCKED'))
+    request.onerror = () => {
+      if (settled) return
+      settled = true
+      reject(new AppError(`打开数据库失败：${request.error?.message}`, 'DB_OPEN_FAILED'))
+    }
+    request.onblocked = () => {
+      if (settled) return
+      settled = true
+      reject(new AppError('数据库被其他页面占用，请关闭重复打开的控制台', 'DB_BLOCKED'))
+    }
   })
-  return dbPromise
+  dbPromise = opening
+  opening.catch(() => {
+    if (dbPromise === opening) dbPromise = null
+  })
+  return opening
 }
 
 function wrapRequest(request) {
@@ -51,9 +73,8 @@ function wrapRequest(request) {
   })
 }
 
-async function withStore(storeName, mode, handler) {
-  const db = await openDatabase()
-  return new Promise((resolve, reject) => {
+function withStore(storeName, mode, handler) {
+  return openDatabase().then((db) => new Promise((resolve, reject) => {
     let tx
     try {
       tx = db.transaction(storeName, mode)
@@ -72,27 +93,16 @@ async function withStore(storeName, mode, handler) {
     let value
     let failure = null
     pending.then(
-      (result) => {
-        value = result
-      },
-      (error) => {
-        failure = error
-      }
+      (result) => { value = result },
+      (error) => { failure = error }
     )
-    /**
-     * 必须等事务真正提交（oncomplete）再返回。
-     *
-     * IndexedDB 的 request success 事件早于事务提交：若在 request 成功时就 resolve，
-     * 紧接着开启的读事务可能还看不到刚写入的数据（写事务尚未提交）。
-     * 典型症状是「刚入队的追加项在下一轮 claim 时读不到」——时序稍有变化就时好时坏。
-     */
     tx.oncomplete = () => {
       if (failure) reject(failure)
       else resolve(value)
     }
     tx.onerror = () => reject(new AppError(tx.error?.message || '事务执行失败', 'DB_TX_FAILED'))
     tx.onabort = () => reject(new AppError(tx.error?.message || '事务被中断', 'DB_TX_ABORTED'))
-  })
+  }))
 }
 
 export const db = {

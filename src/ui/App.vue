@@ -1,5 +1,5 @@
 <template>
-  <div class="app">
+  <div class="app" :class="{ 'demo-mode': demoMode }">
     <!-- 顶栏 -->
     <header class="topbar">
       <!-- 窄屏：打开会话抽屉 -->
@@ -50,7 +50,7 @@
     </header>
 
     <!-- 提示条 -->
-    <div v-if="notice" class="notice" :class="notice.kind">
+    <div v-if="notice && !demoMode" class="notice" :class="notice.kind">
       <span>{{ notice.text }}</span>
       <button v-if="notice.retry" class="btn tiny" @click="notice.retry(); notice = null">重试</button>
       <button class="btn tiny ghost" @click="notice = null">关闭</button>
@@ -72,35 +72,55 @@
         @clear="clearSession"
       />
 
-      <!-- 右侧：消息区 + 输入区（同列，宽度天然对齐） -->
+      <!-- 右侧：阅读流 + 固定输入工作台 -->
       <div class="chat-col">
-        <main ref="scrollBox" class="main">
+        <div class="chat-header">
+          <div class="chat-heading">
+            <span class="chat-kicker">{{ demoMode ? '演示预览' : '工作区' }}</span>
+            <strong>{{ demoMode ? '消息流与工具卡片' : (session?.title || '新对话') }}</strong>
+          </div>
+          <div class="chat-meta">
+            <span v-if="currentChannel && !demoMode" class="model-pill">{{ selectedModel || '未选择模型' }}</span>
+            <span v-if="demoMode" class="demo-pill">示例数据 · 本地预览</span>
+            <span v-else class="connection-dot" :class="{ ready }"></span>
+            <span v-if="!demoMode">{{ ready ? '就绪' : statusText }}</span>
+          </div>
+        </div>
+
+        <main ref="scrollBox" class="main" @scroll="onChatScroll" @wheel.passive="onChatIntent" @touchstart.passive="onChatIntent">
           <div class="wrap">
             <EventTimeline
-              v-if="turns.length"
-              :turns="turns"
+              v-if="visibleTurns.length"
+              :turns="visibleTurns"
               @preview="preview = $event"
               @retry-turn="retryTurn"
               @delete-turn="deleteTurn"
             />
 
-            <div v-else class="empty">
-              <div class="empty-icon">💬</div>
+            <div v-else-if="!demoMode" class="empty">
+              <div class="empty-orbit"><span>✦</span></div>
+              <div class="empty-kicker">准备开始</div>
               <h2>{{ emptyTitle }}</h2>
               <p>{{ emptyHint }}</p>
             </div>
           </div>
+          <button
+            v-if="showJumpToLatest"
+            class="jump-latest"
+            type="button"
+            @click="scrollToBottom(true)"
+          >↓ 回到最新</button>
         </main>
 
         <Composer
           ref="composerRef"
-          :disabled="!ready"
+          :disabled="!ready || demoMode"
           :is-running="sessionBusy || runningTask !== null"
           :running-task="runningTask"
           :queued-tasks="queuedTasks"
           :image-model="activeImageModel"
           :status-text="statusText"
-          :placeholder="inputPlaceholder"
+          :placeholder="demoMode ? '演示预览模式，不会发送消息' : inputPlaceholder"
           @send="onSend"
           @stop="stopRunning"
           @cancel-queued="cancelQueued"
@@ -190,6 +210,8 @@ const runningTask = ref(null)
 const sessionBusy = ref(false)
 const queuedTasks = ref([])
 const scrollBox = ref(null)
+const stickToBottom = ref(true)
+const showJumpToLatest = computed(() => visibleTurns.value.length > 0 && !stickToBottom.value)
 const composerRef = ref(null)
 const railOpen = ref(false)          // 窄屏会话抽屉
 const paramOpen = ref(false)
@@ -289,6 +311,15 @@ const imageConfig = computed(() => imageCheck.value.config)
 const imageConfigError = computed(() => imageCheck.value.error)
 
 const turns = computed(() => groupTurns(events.value))
+const demoMode = new URLSearchParams(window.location.search).get('demo') === '1'
+const demoEvents = [
+  { id: 'demo-user-1', event_type: 'user_message', turn_id: 'demo-turn-1', created_at: '2026-05-19T10:24:00', original_text: '整理一下 2.4 版本的发布重点，并列出需要跟进的事项。', content: '整理一下 2.4 版本的发布重点，并列出需要跟进的事项。' },
+  { id: 'demo-reason-1', event_type: 'model_reasoning', turn_id: 'demo-turn-1', created_at: '2026-05-19T10:24:02', content: '先查阅发布说明，再从新增功能与修复项中整理后续验证工作。' },
+  { id: 'demo-call-1', event_type: 'tool_call', turn_id: 'demo-turn-1', created_at: '2026-05-19T10:24:03', name: 'web_fetch', status: 'completed', arguments: { id: 'call_demo_1', arguments: { url: 'https://example.com/releases/v2', method: 'GET' } }, result: { status: 200, content: '版本 2.4：新增批量导出；优化对话搜索；修复附件上传后重试时内容丢失。' } },
+  { id: 'demo-result-1', event_type: 'tool_result', turn_id: 'demo-turn-1', created_at: '2026-05-19T10:24:04', tool_call_id: 'call_demo_1', name: 'web_fetch', status: 'completed', result: { status: 200, content: '版本 2.4：新增批量导出；优化对话搜索；修复附件上传后重试时内容丢失。' } },
+  { id: 'demo-reply-1', event_type: 'model_reply', turn_id: 'demo-turn-1', created_at: '2026-05-19T10:24:06', content: '## 版本 2.4\n\n- 新增批量导出，并优化对话搜索。\n- 修复附件上传后重试时内容丢失。\n\n### 跟进事项\n\n- [ ] 验证批量导出与大数据量表现\n- [ ] 收集搜索改版反馈\n- [ ] 回归测试附件重试', usage: { prompt_tokens: 842, completion_tokens: 116, total_tokens: 958 } },
+]
+const visibleTurns = computed(() => demoMode && !turns.value.length ? groupTurns(demoEvents) : turns.value)
 const rateText = computed(() => {
   const r = currentChannel.value?.rateMultiplier
   return !r || r === 1 ? '' : String(r)
@@ -968,15 +999,27 @@ function upsertEvent(incoming) {
 
 async function retryTurn(turnId) {
   if (!session.value) return
-  const lastUser = [...events.value].reverse().find(
-    (e) => e.turn_id === turnId && (e.event_type === 'user_message' || e.event_type === 'append_message')
-  )
-  if (!lastUser) return
-  const text = typeof lastUser.content === 'string' ? lastUser.content : lastUser.content?.text
-  if (!text) return
+  const userEvent = events.value.find((e) => e.turn_id === turnId && e.event_type === 'user_message')
+  if (!userEvent) return
+  const text = typeof userEvent.original_text === 'string'
+    ? userEvent.original_text
+    : typeof userEvent.content === 'string'
+      ? userEvent.content
+      : Array.isArray(userEvent.content)
+        ? userEvent.content.filter((part) => part?.type === 'text').map((part) => part.text).join('\n')
+        : ''
+  const attachments = (Array.isArray(userEvent.attachments) ? userEvent.attachments : [])
+    .map((item) => ({
+      file_name: item.file_name || '',
+      content_type: item.content_type || '',
+      size: item.size || 0,
+      data_url: item.data_url || '',
+    }))
+    .filter((item) => item.data_url)
+  if (!text.trim() && !attachments.length) return
   await removeTurn(session.value.id, turnId).catch(() => {})
   events.value = await listEventVos(session.value.id)
-  await onSend({ content: text, attachments: [] })
+  await onSend({ content: text, attachments })
 }
 
 /** 删除单轮。引擎层会连带清理该轮产生的图片缓存。 */
@@ -990,23 +1033,40 @@ async function deleteTurn(turnId) {
 }
 
 // ── 滚动 ──
+function onChatIntent() {
+  stickToBottom.value = false
+}
+
+function onChatScroll() {
+  const box = scrollBox.value
+  if (!box) return
+  const distance = box.scrollHeight - box.scrollTop - box.clientHeight
+  stickToBottom.value = distance < 96
+}
+
 async function scrollToBottom(force = false) {
   await nextTick()
   const box = scrollBox.value
   if (!box) return
-  const near = box.scrollHeight - box.scrollTop - box.clientHeight < 160
-  if (force || near) box.scrollTop = box.scrollHeight
+  if (force) stickToBottom.value = true
+  if (stickToBottom.value) box.scrollTop = box.scrollHeight
 }
 watch(() => events.value.length, () => scrollToBottom())
 
 onMounted(async () => {
   initTheme()
+  if (demoMode) stickToBottom.value = false
   // 工具超时存在 config 表，进页面时读一次
   try {
     const secs = await getConfigValue('tool_timeout_secs', 60)
     toolTimeoutSecsRef.value = Number(secs) > 0 ? Number(secs) : 60
   } catch (_) { /* 读不到就用默认 */ }
   await reload()
+  if (demoMode) {
+    await nextTick()
+    if (scrollBox.value) scrollBox.value.scrollTop = 0
+    stickToBottom.value = false
+  }
   // 诊断：便于排查「配了生图却不生效」这类现场问题
   if (typeof window !== 'undefined') {
     window.__s2diag = () => ({
@@ -1038,43 +1098,43 @@ onMounted(async () => {
 
 .topbar {
   flex: 0 0 auto; display: flex; align-items: center; gap: 9px;
-  padding: 8px 13px; background: var(--panel);
-  border-bottom: 1px solid var(--border); flex-wrap: wrap;
+  padding: 9px 18px; background: color-mix(in srgb, var(--panel) 90%, transparent);
+  backdrop-filter: blur(16px); border-bottom: 1px solid var(--border); flex-wrap: wrap;
 }
-.brand { font-weight: 600; font-size: 14px; }
+.brand { font-weight: 700; font-size: 14px; letter-spacing: -.02em; }
 .spacer { flex: 1 1 auto; }
 .field { display: flex; align-items: center; gap: 5px; }
-.field-label { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.field-label { font-size: 11px; color: var(--muted); white-space: nowrap; text-transform: uppercase; letter-spacing: .05em; }
 .field select {
-  max-width: 215px; padding: 5px 8px;
-  background: var(--panel); color: var(--text);
-  border: 1px solid var(--border); border-radius: 8px;
-  cursor: pointer; outline: none; font-size: 13px;
+  max-width: 215px; padding: 5px 9px;
+  background: var(--panel-2); color: var(--text);
+  border: 1px solid transparent; border-radius: 8px;
+  cursor: pointer; outline: none; font-size: 12px;
 }
-.field select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(99,102,241,.15); }
+.field select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(103,87,217,.13); }
 .field select:disabled { opacity: .55; cursor: not-allowed; }
 
 .badge {
-  font-size: 11px; padding: 2px 8px; border-radius: 999px;
-  background: var(--bg); border: 1px solid var(--border);
-  color: var(--muted); white-space: nowrap;
+  font-size: 10px; padding: 3px 8px; border-radius: 999px;
+  background: var(--accent-soft); border: 1px solid transparent;
+  color: var(--accent); white-space: nowrap; font-weight: 600;
 }
-.badge.warn { color: var(--warn); border-color: var(--warn); }
+.badge.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); background: transparent; }
 
 .btn {
-  font-size: 13px; padding: 5px 12px; border-radius: 8px;
-  border: 1px solid var(--border); background: var(--panel); color: var(--text);
+  font-size: 12px; padding: 5px 11px; border-radius: 8px;
+  border: 1px solid transparent; background: transparent; color: var(--text-2);
   cursor: pointer; transition: .15s;
 }
-.btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.btn:hover:not(:disabled) { background: var(--panel-2); color: var(--text); }
 .btn:disabled { opacity: .5; cursor: not-allowed; }
 .btn.ghost { border-color: transparent; background: transparent; color: var(--muted); }
-.btn.ghost:hover:not(:disabled) { background: var(--bg); color: var(--text); }
+.btn.ghost:hover:not(:disabled) { background: var(--panel-2); color: var(--text); }
 .btn.tiny { font-size: 12px; padding: 1px 8px; }
 
 .notice {
   flex: 0 0 auto; display: flex; align-items: center; gap: 10px;
-  padding: 8px 14px; font-size: 13px; border-bottom: 1px solid var(--border);
+  padding: 8px 18px; font-size: 13px; border-bottom: 1px solid var(--border);
 }
 .notice.warn { background: #fffbeb; color: #92400e; border-color: #fcd34d; }
 .notice.err { background: #fef2f2; color: var(--err); border-color: #fecaca; }
@@ -1086,67 +1146,68 @@ html[data-theme='dark'] .notice.err { background: #2a0e0e; color: #f87171; borde
 .chat-col {
   flex: 1 1 auto; min-width: 0;
   display: flex; flex-direction: column; overflow: hidden;
+  position: relative; background: var(--bg);
 }
-.main { flex: 1 1 auto; overflow-y: auto; padding: 14px 16px 8px; min-width: 0; }
-/* 消息与输入区共用同一宽度，左右边缘严格对齐 */
-/* 内容满宽：不加 max-width，否则宽屏下两侧会留出大片空白，
- * 与输入框（满宽）对不齐，看起来像「边距又回来了」。 */
-.wrap { width: 100%; }
+.chat-header {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 16px max(18px, calc((100% - var(--content-width)) / 2));
+  background: color-mix(in srgb, var(--bg) 92%, var(--panel));
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+.chat-heading { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.chat-heading strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; letter-spacing: -.01em; }
+.chat-kicker { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .12em; }
+.chat-meta { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.model-pill { max-width: 220px; overflow: hidden; text-overflow: ellipsis; padding: 3px 8px; border: 1px solid var(--border); border-radius: 999px; color: var(--text-2); }
+.demo-pill { padding: 3px 9px; border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border)); border-radius: 999px; color: var(--accent); background: var(--accent-soft); font-size: 10px; }
+.connection-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--border-strong); }
+.connection-dot.ready { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 16%, transparent); }
+.main { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 28px 18px 32px; min-width: 0; position: relative; }
+.wrap { width: min(100%, var(--content-width)); margin: 0 auto; }
+
+.jump-latest {
+  position: sticky; bottom: 12px; float: right; z-index: 3;
+  margin: -42px 10px 8px 0; padding: 7px 12px;
+  border: 1px solid var(--border); border-radius: 999px;
+  background: var(--panel); color: var(--text); box-shadow: var(--shadow);
+  cursor: pointer; font: inherit; font-size: 12px;
+}
+.jump-latest:hover { border-color: var(--accent); color: var(--accent); }
 
 .empty {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
-  text-align: center; padding: 60px 20px; color: var(--muted);
+  text-align: center; padding: clamp(28px, 9vh, 110px) 20px; color: var(--muted);
 }
-.empty-icon { font-size: 34px; margin-bottom: 12px; opacity: .55; }
-.empty h2 { font-size: 16px; color: var(--text); margin: 0 0 7px; font-weight: 600; }
+.empty-orbit { width: 64px; height: 64px; display: grid; place-items: center; margin-bottom: 18px; border: 1px solid var(--border-strong); border-radius: 20px; color: var(--accent); font-size: 25px; box-shadow: 0 0 0 9px color-mix(in srgb, var(--accent) 7%, transparent); }
+.empty-kicker { margin-bottom: 7px; color: var(--accent); font-size: 10px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; }
+.empty h2 { font-size: 18px; color: var(--text); margin: 0 0 7px; font-weight: 650; letter-spacing: -.02em; }
 .empty p { margin: 0; font-size: 13px; max-width: 420px; line-height: 1.7; }
 
-
-
-/* 宽屏隐藏仅移动端元素 */
 .only-mobile { display: none; }
 
 @media (max-width: 760px) {
   .field-label { display: none; }
   .brand { display: none; }
   .only-mobile { display: inline-flex; }
-  .main { padding: 10px 10px 4px; }
+  .main { padding: 18px 12px 24px; }
+  .chat-header { padding: 12px; }
+  .chat-heading { gap: 7px; }
+  .chat-kicker { display: none; }
+  .chat-meta { font-size: 10px; }
+  .model-pill { max-width: 120px; }
 
-  /* 顶栏收紧，避免每项占满整行 */
   .topbar { gap: 6px; padding: 7px 10px; }
   .topbar select { max-width: 132px; font-size: 12px; padding: 4px 6px; }
   .topbar .btn { padding: 4px 8px; font-size: 12px; }
 
-  /* 会话栏变抽屉。
-   * 子组件 SessionRail 的 .rail 声明了 position: relative，
-   * 用 !important 才能压过去（否则 fixed 失效、抽屉被挤到顶栏下方）。 */
   .rail-wrap {
-    position: fixed !important;
-    top: 0 !important;
-    left: 0 !important;
-    bottom: 0 !important;
-    height: 100vh;
-    height: 100dvh;
-    width: 264px !important;
-    flex: none !important;
-    z-index: 60;
-    border-right: none !important;
-    transform: translateX(-100%);
-    transition: transform .22s ease;
-    box-shadow: 4px 0 24px rgba(15,23,42,.18);
-    pointer-events: none;   /* 收起时不吃点击，避免挡住下层按钮 */
+    position: fixed !important; top: 0 !important; left: 0 !important; bottom: 0 !important;
+    height: 100vh; height: 100dvh; width: 264px !important; flex: none !important;
+    z-index: 60; border-right: none !important; transform: translateX(-100%);
+    transition: transform .22s ease; box-shadow: 4px 0 24px rgba(15,23,42,.18);
+    pointer-events: none;
   }
-  .rail-wrap.open {
-    transform: translateX(0) !important;
-    pointer-events: auto !important;
-  }
-
-  /* 遮罩只覆盖抽屉右侧，避免与抽屉重叠 */
-  .rail-mask {
-    position: fixed; top: 0; right: 0; bottom: 0; left: 264px;
-    z-index: 55;
-    background: rgba(15,23,42,.42);
-    display: block;
-  }
+  .rail-wrap.open { transform: translateX(0) !important; pointer-events: auto !important; }
+  .rail-mask { position: fixed; top: 0; right: 0; bottom: 0; left: 264px; z-index: 55; background: rgba(15,23,42,.42); display: block; }
 }
 </style>

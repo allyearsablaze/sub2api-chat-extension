@@ -154,7 +154,7 @@ export async function runSessionTurn({
     event_type: 'user_message',
     status: 'completed',
     summary: String(input.text || '').slice(0, 120),
-    context: { content: userContent, attachments: eventAttachments }
+    context: { content: userContent, original_text: String(input?.text || ''), attachments: eventAttachments }
   })
   emitEvent(emit, userEvent)
 

@@ -22,6 +22,7 @@ export function toEventVo(event) {
     created_at: event.created_at,
     updated_at: event.updated_at ?? event.created_at,
     content: event.context?.content ?? '',
+    original_text: event.context?.original_text ?? null,
     attachments: event.context?.attachments ?? [],
     reasoning: event.context?.reasoning ?? '',
     tool_calls: event.context?.tool_calls ?? [],

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /></head>
+  <body>
+    <div id="app"></div>
+    <script type="module">
+      import { createApp, h, ref } from 'vue'
+      import SettingsDialog from '/src/ui/components/SettingsDialog.vue'
+
+      const groupId = ref(1)
+      const channels = [
+        { groupId: 1, groupName: 'First', platform: 'openai', platformLabel: 'OpenAI', allowImageGeneration: true, apiKey: 'first' },
+        { groupId: 2, groupName: 'Second', platform: 'openai', platformLabel: 'OpenAI', allowImageGeneration: true, apiKey: 'second' },
+      ]
+      createApp({
+        setup() {
+          return () => h(SettingsDialog, {
+            open: true,
+            channels,
+            groupId: groupId.value,
+            model: '',
+            systemPrompt: '',
+            toolTimeoutSecs: 60,
+            onUpdate: (patch) => { if (patch.imageGroupId !== undefined) groupId.value = patch.imageGroupId },
+          })
+        },
+      }).mount('#app')
+    </script>
+  </body>
+</html>

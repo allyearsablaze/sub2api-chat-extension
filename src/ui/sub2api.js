@@ -32,8 +32,15 @@ export function gatewayOf(platform) {
 
 export function readToken() {
   try {
-    const t = new URLSearchParams(location.search).get('token')
-    if (t) return t
+    const params = new URLSearchParams(location.search)
+    const token = params.get('token')
+    if (token) {
+      params.delete('token')
+      const query = params.toString()
+      const cleanUrl = `${location.pathname}${query ? `?${query}` : ''}${location.hash}`
+      history.replaceState(history.state, '', cleanUrl)
+      return token
+    }
   } catch (_) { /* ignore */ }
   try { return localStorage.getItem('auth_token') } catch (_) { return null }
 }

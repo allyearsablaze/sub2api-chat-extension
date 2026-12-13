@@ -195,6 +195,30 @@ function domainAllowed(hostname, settings) {
   return rules.some((rule) => host === rule || host.endsWith(`.${rule}`))
 }
 
+function isPrivateHost(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  if (!host) return true
+  if (host.includes(':')) {
+    // Block local, link-local, unique-local, multicast and IPv4-mapped IPv6 literals.
+    return host === '::' || host === '::1' || host.startsWith('::ffff:') ||
+      /^[fc]/.test(host) || /^fd/.test(host) || /^fe[89ab]/.test(host) || /^ff/.test(host)
+  }
+  if (host === 'localhost' || /\.(localhost|local|internal|lan)$/.test(host) || host === 'home.arpa') return true
+  const parts = host.split('.')
+  if (parts.length !== 4 || parts.some((part) => !/^\d{1,3}$/.test(part) || Number(part) > 255)) {
+    // Unqualified single-label names are typically local network aliases.
+    return !host.includes('.')
+  }
+  const [a, b] = parts.map(Number)
+  return a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && (b === 168 || b === 0 || b === 2)) ||
+    (a === 198 && (b === 18 || b === 19 || b === 51)) ||
+    (a === 203 && b === 0 && Number(parts[2]) === 113)
+}
+
 function clampNumber(value, min, max, fallback) {
   const num = Number(value)
   if (!Number.isFinite(num)) return fallback
@@ -213,7 +237,40 @@ function parseTargetUrl(raw) {
   if (!/^https?:$/.test(parsed.protocol)) {
     throw new AppError('只支持 http/https 地址；浏览器内部页面与本地文件无法抓取', 'WEB_FETCH_UNSUPPORTED_PROTOCOL')
   }
+  if (parsed.username || parsed.password) {
+    throw new AppError('抓取地址不能包含用户名或密码', 'WEB_FETCH_CREDENTIALS_BLOCKED')
+  }
+  if (isPrivateHost(parsed.hostname)) {
+    throw new AppError('出于安全考虑，web_fetch 不允许访问本机、局域网或保留地址', 'WEB_FETCH_PRIVATE_HOST')
+  }
   return parsed
+}
+
+async function readTextLimited(response, maxChars) {
+  if (!response.body?.getReader) {
+    const text = await response.text()
+    return { text: text.slice(0, maxChars), truncated: text.length > maxChars }
+  }
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  let text = ''
+  let truncated = false
+  while (true) {
+    const { done, value } = await reader.read()
+    const decoded = decoder.decode(value || new Uint8Array(), { stream: !done })
+    if (decoded) {
+      const remaining = maxChars - text.length
+      if (decoded.length > remaining) {
+        text += decoded.slice(0, remaining)
+        truncated = true
+        await reader.cancel().catch(() => {})
+        break
+      }
+      text += decoded
+    }
+    if (done) break
+  }
+  return { text, truncated }
 }
 
 function truncateContent(content, limit) {
@@ -264,10 +321,12 @@ export const webFetchTool = {
     const timer = setTimeout(() => controller.abort(), timeoutSecs * 1000)
     const startedAt = Date.now()
     let response
+    let raw
+    let rawTruncated = false
     try {
       response = await fetch(target.toString(), {
         method: 'GET',
-        redirect: 'follow',
+        redirect: 'error',
         credentials: 'omit',
         signal: controller.signal,
         headers: {
@@ -275,6 +334,9 @@ export const webFetchTool = {
           'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8'
         }
       })
+      const rawResult = await readTextLimited(response, MAX_RAW_CHARS)
+      raw = rawResult.text
+      rawTruncated = rawResult.truncated
     } catch (error) {
       if (error?.name === 'AbortError') {
         throw new AppError(`抓取超时（${timeoutSecs}s）：${target.toString()}`, 'WEB_FETCH_TIMEOUT')
@@ -284,8 +346,11 @@ export const webFetchTool = {
       clearTimeout(timer)
     }
 
+    const finalUrl = response.url ? parseTargetUrl(response.url) : target
+    if (isPrivateHost(finalUrl.hostname) || !domainAllowed(finalUrl.hostname, settings)) {
+      throw new AppError('抓取跳转后的目标不在允许范围内', 'WEB_FETCH_REDIRECT_BLOCKED')
+    }
     const contentType = response.headers.get('content-type') || ''
-    const raw = (await response.text()).slice(0, MAX_RAW_CHARS)
     if (!response.ok) {
       throw new AppError(
         `目标站点返回 HTTP ${response.status}：${raw.slice(0, 200).replace(/\s+/g, ' ')}`,
@@ -312,7 +377,7 @@ export const webFetchTool = {
     const limited = truncateContent(content, maxChars)
     return {
       ok: true,
-      url: response.url || target.toString(),
+      url: finalUrl.toString(),
       status: response.status,
       content_type: contentType.split(';')[0] || '',
       format: isJson ? 'json' : isHtml ? format : 'text',
@@ -320,7 +385,7 @@ export const webFetchTool = {
       description: isHtml ? extractMetaDescription(raw) : '',
       content: limited.content,
       chars: limited.content.length,
-      truncated: limited.truncated,
+      truncated: limited.truncated || rawTruncated,
       elapsed_ms: Date.now() - startedAt
     }
   }

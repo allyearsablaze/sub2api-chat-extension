@@ -1,6 +1,5 @@
 /**
- * 通用 HTTP 与 SSE 读取工具。浏览器扩展的 service worker 拥有 host_permissions
- * 授权，可直接跨域请求模型服务。
+ * 通用 HTTP 与 SSE 读取工具。
  */
 
 export function joinUrl(base, path) {
@@ -11,6 +10,30 @@ export function joinUrl(base, path) {
   return `${left}/${right.replace(/^\/+/, '')}`
 }
 
+function dispatchSseBlock(block, onMessage) {
+  const data = []
+  for (const line of block.split('\n')) {
+    if (!line || line.startsWith(':')) continue
+    const colon = line.indexOf(':')
+    const field = colon < 0 ? line : line.slice(0, colon)
+    if (field !== 'data') continue
+    let value = colon < 0 ? '' : line.slice(colon + 1)
+    if (value.startsWith(' ')) value = value.slice(1)
+    data.push(value)
+  }
+  if (!data.length) return
+  const payload = data.join('\n')
+  if (payload === '[DONE]') {
+    onMessage({ done: true })
+    return
+  }
+  try {
+    onMessage({ data: JSON.parse(payload) })
+  } catch (_) {
+    onMessage({ text: payload })
+  }
+}
+
 export async function readSSE(response, onMessage) {
   if (!response.body) return
   const reader = response.body.getReader()
@@ -18,48 +41,29 @@ export async function readSSE(response, onMessage) {
   let buffer = ''
   while (true) {
     const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
+    buffer += decoder.decode(value || new Uint8Array(), { stream: !done })
+    // Keep a trailing CR until the next chunk so a split CRLF is not treated as two delimiters.
+    let trailingCr = false
+    if (!done && buffer.endsWith('\r')) {
+      trailingCr = true
+      buffer = buffer.slice(0, -1)
+    }
+    buffer = buffer.replace(/\r\n?/g, '\n') + (trailingCr ? '\r' : '')
     let index = buffer.indexOf('\n\n')
     while (index >= 0) {
-      const chunk = buffer.slice(0, index)
+      const block = buffer.slice(0, index)
       buffer = buffer.slice(index + 2)
-      const payloads = []
-      for (const line of chunk.split(/\r?\n/)) {
-        const trimmed = line.trim()
-        if (!trimmed || trimmed.startsWith(':')) continue
-        if (trimmed.startsWith('data:')) payloads.push(trimmed.slice(5).trim())
-      }
-      for (const payload of payloads) {
-        if (payload === '[DONE]') {
-          onMessage({ done: true })
-          continue
-        }
-        try {
-          onMessage({ data: JSON.parse(payload) })
-        } catch (_error) {
-          onMessage({ text: payload })
-        }
-      }
+      dispatchSseBlock(block, onMessage)
       index = buffer.indexOf('\n\n')
     }
+    if (done) break
   }
-  const rest = buffer.trim()
-  if (rest.startsWith('data:')) {
-    const payload = rest.slice(5).trim()
-    if (payload && payload !== '[DONE]') {
-      try {
-        onMessage({ data: JSON.parse(payload) })
-      } catch (_error) {
-        /* 忽略不完整尾包 */
-      }
-    }
-  }
+  if (buffer.trim()) dispatchSseBlock(buffer, onMessage)
 }
 
 export async function readJsonOrSSE(response, onMessage) {
   const contentType = response.headers.get('content-type') || ''
-  if (contentType.includes('text/event-stream')) {
+  if (contentType.toLowerCase().includes('text/event-stream')) {
     await readSSE(response, onMessage)
     return 'sse'
   }

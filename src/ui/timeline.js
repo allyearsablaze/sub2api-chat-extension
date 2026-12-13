@@ -20,7 +20,7 @@
 function excerpt(text, max = 160) {
   const flat = String(text || '').replace(/\s+/g, ' ').trim()
   if (flat.length <= max) return flat
-  return `…${flat.slice(-max)}`
+  return `${flat.slice(0, max)}…`
 }
 
 export function isUserEvent(event) {
@@ -41,6 +41,51 @@ export function groupTurns(events = []) {
   }
   for (const turn of list) buildTurnItems(turn)
   return list
+}
+
+function createActivity() {
+  return { kind: 'activity', id: 'activity', blocks: [], usage: [] }
+}
+
+/** 一轮只创建一个执行过程，追加消息只分隔正文，不分隔执行记录。 */
+export function groupTurnItems(items) {
+  const activity = createActivity()
+  const output = []
+  for (const item of items) {
+    if (item.kind !== 'timeline') {
+      output.push(item)
+      continue
+    }
+    const blocks = groupActivityBlocks(item.blocks, activity)
+    if (blocks.length) output.push({ ...item, blocks })
+  }
+  return output
+}
+
+export function groupActivityBlocks(blocks = [], activity = createActivity()) {
+  const output = []
+  for (const block of blocks) {
+    let entry = block
+    if (block.kind === 'reply') {
+      if (block.usage && Object.keys(block.usage).length) activity.usage.push(block.usage)
+      const text = String(block.text || '').trim()
+      if (!text) continue
+      if (!block.toolCalls?.length) {
+        output.push(block)
+        continue
+      }
+      // 仅带工具调用的回复属于过程说明，普通正文不因后续事件而被吞掉。
+      entry = { kind: 'activity-note', id: `activity-note-${block.id ?? activity.blocks.length}`, text }
+    } else if (!['reasoning', 'tool', 'retry'].includes(block.kind)) {
+      output.push(block)
+      continue
+    }
+
+    // 在第一条执行记录处插入引用，后续片段只追加内容。
+    if (!activity.blocks.length) output.push(activity)
+    activity.blocks.push(entry)
+  }
+  return output
 }
 
 /**

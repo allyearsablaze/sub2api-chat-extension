@@ -3,6 +3,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
+const { launchBrowser } = require('./browser.cjs')
 const root = path.resolve('dist');
 let passes = 0;
 const eq = (name, actual, expected) => { assert.deepEqual(actual, expected, name); passes++; console.log('PASS', name); };
@@ -15,8 +16,14 @@ const server = http.createServer((req,res)=> {
 });
 (async()=> {
   await new Promise(r=>server.listen(8901,'127.0.0.1',r));
-  const browser = await chromium.launch({headless:true});
+  const browser = await launchBrowser(chromium);
   const context = await browser.newContext({ viewport: {width:1440,height:1000} });
+  await context.addInitScript(() => {
+    let copied = ''
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text) => { copied = String(text) } } })
+    Object.defineProperty(window, '__copiedText', { configurable: true, get: () => copied })
+    window.__chatCount = 0
+  })
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', e=>errors.push(e.message));
@@ -30,6 +37,7 @@ const server = http.createServer((req,res)=> {
   await context.route('**/v1/models', route=>route.fulfill({json:{data:models.map(id=>({id}))}}));
   await context.route('**/v1/chat/completions', async route=> {
     chats.push(JSON.parse(route.request().postData()));
+    await page.evaluate(() => { window.__chatCount += 1 });
     await new Promise(r=>setTimeout(r,delay));
     if(failRequest) return route.fulfill({status:400,json:{error:{message:'test failure'}}});
     await route.fulfill({headers:{'content-type':'text/event-stream'},body:[
@@ -88,6 +96,49 @@ const server = http.createServer((req,res)=> {
   await send('保存后发消息');
   eq('request really uses high effort',chats.at(-1).reasoning_effort,'high');
   eq('after sending: params not overwritten',await read(),expected);
+  await page.locator('.copy-btn').last().click();
+  eq('copy reply action',await page.locator('.copy-btn').last().textContent(),'已复制');
+  eq('copy reply preserves raw markdown text',await page.evaluate(()=>window.__copiedText),'测试回复完成');
+  const beforeEnter=chats.length;
+  const composer=page.locator('.composer textarea');
+  await composer.fill('Enter快捷发送');
+  await composer.press('Enter');
+  await page.waitForFunction((count)=>window.__chatCount===count+1,beforeEnter);
+  await page.waitForFunction(()=>document.querySelector('.composer .btn.primary')?.textContent.trim()==='发送');
+  eq('Enter sends without modifier',chats.length,beforeEnter+1);
+  const beforeNewline=chats.length;
+  await composer.fill('第一行');
+  await composer.press('Shift+Enter');
+  eq('Shift+Enter inserts newline without sending',[chats.length,await composer.inputValue()],[beforeNewline,'第一行\n']);
+  await composer.press('Enter');
+  await page.waitForFunction(()=>document.querySelector('.composer .btn.primary')?.textContent.trim()==='发送');
+  eq('Enter sends multiline draft',chats.length,beforeNewline+1);
+  const beforeIme=chats.length;
+  await composer.fill('中文输入法组合输入');
+  const imePrevented=await composer.evaluate(el=>{
+    const event=new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true,isComposing:true});
+    el.dispatchEvent(event);return event.defaultPrevented;
+  });
+  eq('IME confirmation Enter is not intercepted',[imePrevented,chats.length,await composer.inputValue()],[false,beforeIme,'中文输入法组合输入']);
+  await composer.press('Enter');
+  await page.waitForFunction(()=>document.querySelector('.composer .btn.primary')?.textContent.trim()==='发送');
+  eq('Enter sends after IME composition ends',chats.length,beforeIme+1);
+  await page.addStyleTag({content:'.main::after { content:""; display:block; height:900px; }'});
+  const chatMain=page.locator('.main');
+  await chatMain.evaluate(el=>{el.scrollTop=el.scrollHeight;el.dispatchEvent(new Event('scroll'))});
+  await page.mouse.move(900, 400);
+  await page.mouse.wheel(0, -600);
+  await page.waitForTimeout(50);
+  await page.locator('.jump-latest').waitFor();
+  const beforeScrollSend=chats.length;
+  await composer.fill('滚动定位测试');
+  await composer.press('Enter');
+  await page.waitForFunction((count)=>window.__chatCount===count+1,beforeScrollSend);
+  await page.waitForFunction(()=>document.querySelector('.composer .btn.primary')?.textContent.trim()==='发送');
+  eq('new reply keeps reader position when scrolled up',await chatMain.evaluate(el=>el.scrollHeight-el.scrollTop-el.clientHeight>160),true);
+  await page.locator('.jump-latest').click();
+  await page.waitForFunction(()=>{const el=document.querySelector('.main');return el.scrollHeight-el.scrollTop-el.clientHeight<96});
+  eq('jump to latest returns to bottom',await chatMain.evaluate(el=>el.scrollHeight-el.scrollTop-el.clientHeight<96),true);
   await page.reload(); await wait();
   eq('refresh restores key',await keySelect.inputValue(),'22');
   eq('refresh restores model',await modelSelect.inputValue(),'deepseek-flash');
